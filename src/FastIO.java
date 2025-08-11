@@ -17,6 +17,12 @@ public class FastIO implements AutoCloseable {
     private volatile CompletableFuture<String> nextLineFuture;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object lock = new Object();
+    
+    // Byte-based parsing infrastructure
+    private char[] buffer = new char[8192];
+    private int bufferSize = 0;
+    private int bufferIndex = 0;
+    private boolean useByteBuffer = false;
     // USACO-specific constants
     public static final int INF = (int) 1e9;
     public static final long LINF = (long) 1e18;
@@ -86,6 +92,143 @@ public class FastIO implements AutoCloseable {
         return st.nextToken();
     }
 
+    // Byte-based parsing helper methods
+    private void fillBuffer() throws IOException {
+        if (closed.get()) return;
+        
+        bufferSize = br.read(buffer, 0, buffer.length);
+        bufferIndex = 0;
+        if (bufferSize == -1) {
+            bufferSize = 0;
+        }
+    }
+    
+    private int nextByte() throws IOException {
+        if (bufferIndex >= bufferSize) {
+            fillBuffer();
+            if (bufferSize == 0) return -1;
+        }
+        return buffer[bufferIndex++];
+    }
+    
+    private void skipWhitespace() throws IOException {
+        int c;
+        while ((c = nextByte()) != -1 && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
+            // Skip whitespace characters
+        }
+        if (c != -1) {
+            // Put back the non-whitespace character
+            bufferIndex--;
+        }
+    }
+    
+    // Fast manual integer parsing - bypasses StringTokenizer and Integer.parseInt
+    public int fastNextInt() {
+        try {
+            skipWhitespace();
+            
+            int result = 0;
+            boolean negative = false;
+            int c = nextByte();
+            
+            if (c == -1) {
+                throw new NoSuchElementException("No more input available");
+            }
+            
+            if (c == '-') {
+                negative = true;
+                c = nextByte();
+            } else if (c == '+') {
+                c = nextByte();
+            }
+            
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException("Invalid integer format");
+            }
+            
+            do {
+                result = result * 10 + (c - '0');
+                c = nextByte();
+            } while (c >= '0' && c <= '9');
+            
+            // Put back the non-digit character
+            if (c != -1) {
+                bufferIndex--;
+            }
+            
+            return negative ? -result : result;
+        } catch (IOException e) {
+            throw new UncheckedIOException("IO error during fastNextInt", e);
+        }
+    }
+    
+    // Fast manual long parsing - bypasses StringTokenizer and Long.parseLong
+    public long fastNextLong() {
+        try {
+            skipWhitespace();
+            
+            long result = 0;
+            boolean negative = false;
+            int c = nextByte();
+            
+            if (c == -1) {
+                throw new NoSuchElementException("No more input available");
+            }
+            
+            if (c == '-') {
+                negative = true;
+                c = nextByte();
+            } else if (c == '+') {
+                c = nextByte();
+            }
+            
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException("Invalid long format");
+            }
+            
+            do {
+                result = result * 10 + (c - '0');
+                c = nextByte();
+            } while (c >= '0' && c <= '9');
+            
+            // Put back the non-digit character
+            if (c != -1) {
+                bufferIndex--;
+            }
+            
+            return negative ? -result : result;
+        } catch (IOException e) {
+            throw new UncheckedIOException("IO error during fastNextLong", e);
+        }
+    }
+    
+    // Fast string parsing - bypasses StringTokenizer allocation
+    public String fastNext() {
+        try {
+            skipWhitespace();
+            
+            StringBuilder sb = new StringBuilder();
+            int c;
+            
+            while ((c = nextByte()) != -1 && c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                sb.append((char) c);
+            }
+            
+            if (sb.length() == 0) {
+                throw new NoSuchElementException("No more input available");
+            }
+            
+            // Put back the whitespace character
+            if (c != -1) {
+                bufferIndex--;
+            }
+            
+            return sb.toString();
+        } catch (IOException e) {
+            throw new UncheckedIOException("IO error during fastNext", e);
+        }
+    }
+
     public String nextLine() {
         if (closed.get()) {
             throw new IllegalStateException("FastIO is closed");
@@ -146,11 +289,28 @@ public class FastIO implements AutoCloseable {
         }
         return arr;
     }
+    
+    // Fast array reading methods using byte-based parsing
+    public int[] fastNextIntArray(int n) {
+        int[] arr = new int[n];
+        for (int i = 0; i < n; i++) {
+            arr[i] = fastNextInt();
+        }
+        return arr;
+    }
 
     public long[] nextLongArray(int n) {
         long[] arr = new long[n];
         for (int i = 0; i < n; i++) {
             arr[i] = nextLong();
+        }
+        return arr;
+    }
+    
+    public long[] fastNextLongArray(int n) {
+        long[] arr = new long[n];
+        for (int i = 0; i < n; i++) {
+            arr[i] = fastNextLong();
         }
         return arr;
     }
@@ -167,6 +327,14 @@ public class FastIO implements AutoCloseable {
         String[] arr = new String[n];
         for (int i = 0; i < n; i++) {
             arr[i] = next();
+        }
+        return arr;
+    }
+    
+    public String[] fastNextStringArray(int n) {
+        String[] arr = new String[n];
+        for (int i = 0; i < n; i++) {
+            arr[i] = fastNext();
         }
         return arr;
     }
@@ -700,6 +868,73 @@ public class FastIO implements AutoCloseable {
             }
             pw.println();
             pw.flush();
+        }
+    }
+    
+    // Performance comparison utilities
+    public static class PerformanceTest {
+        public static void compareParsingPerformance(int[] testData) {
+            // Create test input string
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < testData.length; i++) {
+                if (i > 0) sb.append(" ");
+                sb.append(testData[i]);
+            }
+            String testInput = sb.toString();
+            
+            // Test traditional parsing
+            long startTime = System.nanoTime();
+            try (FastIO io = new FastIO(new ByteArrayInputStream(testInput.getBytes()), new ByteArrayOutputStream())) {
+                int[] result1 = io.nextIntArray(testData.length);
+            } catch (Exception e) {
+                System.err.println("Error in traditional parsing: " + e.getMessage());
+            }
+            long traditionalTime = System.nanoTime() - startTime;
+            
+            // Test fast parsing
+            startTime = System.nanoTime();
+            try (FastIO io = new FastIO(new ByteArrayInputStream(testInput.getBytes()), new ByteArrayOutputStream())) {
+                int[] result2 = io.fastNextIntArray(testData.length);
+            } catch (Exception e) {
+                System.err.println("Error in fast parsing: " + e.getMessage());
+            }
+            long fastTime = System.nanoTime() - startTime;
+            
+            System.out.printf("Traditional parsing: %.2f ms%n", traditionalTime / 1_000_000.0);
+            System.out.printf("Fast byte parsing: %.2f ms%n", fastTime / 1_000_000.0);
+            System.out.printf("Speedup: %.2fx%n", (double) traditionalTime / fastTime);
+        }
+        
+        public static void compareLongParsingPerformance(long[] testData) {
+            // Create test input string
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < testData.length; i++) {
+                if (i > 0) sb.append(" ");
+                sb.append(testData[i]);
+            }
+            String testInput = sb.toString();
+            
+            // Test traditional parsing
+            long startTime = System.nanoTime();
+            try (FastIO io = new FastIO(new ByteArrayInputStream(testInput.getBytes()), new ByteArrayOutputStream())) {
+                long[] result1 = io.nextLongArray(testData.length);
+            } catch (Exception e) {
+                System.err.println("Error in traditional parsing: " + e.getMessage());
+            }
+            long traditionalTime = System.nanoTime() - startTime;
+            
+            // Test fast parsing
+            startTime = System.nanoTime();
+            try (FastIO io = new FastIO(new ByteArrayInputStream(testInput.getBytes()), new ByteArrayOutputStream())) {
+                long[] result2 = io.fastNextLongArray(testData.length);
+            } catch (Exception e) {
+                System.err.println("Error in fast parsing: " + e.getMessage());
+            }
+            long fastTime = System.nanoTime() - startTime;
+            
+            System.out.printf("Traditional long parsing: %.2f ms%n", traditionalTime / 1_000_000.0);
+            System.out.printf("Fast byte long parsing: %.2f ms%n", fastTime / 1_000_000.0);
+            System.out.printf("Long speedup: %.2fx%n", (double) traditionalTime / fastTime);
         }
     }
 
