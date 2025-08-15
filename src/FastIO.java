@@ -1,5 +1,7 @@
 import java.io.*;
 import java.io.BufferedReader;
+import java.nio.*;
+import java.nio.channels.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -11,6 +13,7 @@ import java.math.BigInteger;
  * Memory optimization, Thread safety, Error recovery, Manual parsing, Buffer pooling
  */
 public class FastIO implements AutoCloseable {
+    // Legacy components for backward compatibility
     private final BufferedReader br;
     private StringTokenizer st;
     private final PrintWriter pw;
@@ -19,6 +22,16 @@ public class FastIO implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object lock = new Object();
     private final boolean asyncEnabled;
+    
+    // NIO components for optimized I/O
+    private static final int INPUT_BUFFER_SIZE = 65536;
+    private static final int OUTPUT_BUFFER_SIZE = 65536;
+    private final ReadableByteChannel inputChannel;
+    private final WritableByteChannel outputChannel;
+    private final ByteBuffer inputBuffer;
+    private final ByteBuffer outputBuffer;
+    private boolean inputEOF = false;
+    private final boolean useNIO;
     
     // Buffer pooling for reduced garbage collection
     private static final Queue<StringBuilder> stringBuilderPool = new ConcurrentLinkedQueue<>();
@@ -33,24 +46,49 @@ public class FastIO implements AutoCloseable {
     public static final int MOD2 = 998244353;
 
     public FastIO() {
-        this(System.in, System.out, true);
+        this(System.in, System.out, false, true); // Use NIO by default for best performance
     }
 
     public FastIO(InputStream in, OutputStream out) {
-        this(in, out, true);
+        this(in, out, false, true); // Use NIO by default for best performance
     }
     
     public FastIO(InputStream in, OutputStream out, boolean enableAsync) {
+        this(in, out, enableAsync, !enableAsync); // Use NIO when async is disabled
+    }
+    
+    public FastIO(InputStream in, OutputStream out, boolean enableAsync, boolean useNIO) {
         this.asyncEnabled = enableAsync;
-        // Increased buffer sizes for better throughput: 512KB for input, 256KB for output
-        this.br = new BufferedReader(new InputStreamReader(in), 524288);
-        this.pw = new PrintWriter(new BufferedOutputStream(out, 262144), false);
+        this.useNIO = useNIO;
         
-        if (enableAsync) {
+        if (useNIO) {
+            // Initialize NIO components for optimal performance
+            this.inputChannel = Channels.newChannel(in);
+            this.outputChannel = Channels.newChannel(out);
+            this.inputBuffer = ByteBuffer.allocateDirect(INPUT_BUFFER_SIZE);
+            this.outputBuffer = ByteBuffer.allocateDirect(OUTPUT_BUFFER_SIZE);
+            this.inputBuffer.limit(0); // Start with empty input buffer
+            
+            // Legacy components set to null when using NIO
+            this.br = null;
+            this.pw = null;
+        } else {
+            // Legacy BufferedReader/PrintWriter mode
+            this.br = new BufferedReader(new InputStreamReader(in), 524288);
+            this.pw = new PrintWriter(new BufferedOutputStream(out, 262144), false);
+            
+            // NIO components set to null when using legacy mode
+            this.inputChannel = null;
+            this.outputChannel = null;
+            this.inputBuffer = null;
+            this.outputBuffer = null;
+        }
+        
+        if (enableAsync && !useNIO) {
             this.executor = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "FastIO-Reader");
                 t.setDaemon(true);
-                t.setPriority(Thread.MAX_PRIORITY); // Higher priority for I/O thread
+                t.setPriority(Thread.MAX_PRIORITY);
                 return t;
             });
             safePrefetchNextLine();
@@ -61,11 +99,11 @@ public class FastIO implements AutoCloseable {
 
     // Constructor for file-based input/output (useful for testing)
     public FastIO(String inputFile) throws IOException {
-        this(new FileInputStream(inputFile), System.out, false); // Disable async for file input
+        this(new FileInputStream(inputFile), System.out, false, true); // Use NIO for file input
     }
 
     public FastIO(String inputFile, String outputFile) throws IOException {
-        this(new FileInputStream(inputFile), new FileOutputStream(outputFile), false);
+        this(new FileInputStream(inputFile), new FileOutputStream(outputFile), false, true);
     }
 
     private void safePrefetchNextLine() {
@@ -119,8 +157,48 @@ public class FastIO implements AutoCloseable {
         }
     }
 
-    // Optimized string tokenization to reduce overhead
+    // NIO helper methods for optimized I/O
+    private void ensureInput() throws IOException {
+        if (inputBuffer.remaining() == 0 && !inputEOF) {
+            fillInputBuffer();
+        }
+    }
+    
+    private void fillInputBuffer() throws IOException {
+        inputBuffer.clear();
+        int bytesRead = inputChannel.read(inputBuffer);
+        if (bytesRead == -1) {
+            inputEOF = true;
+            inputBuffer.limit(0);
+        } else {
+            inputBuffer.flip();
+        }
+    }
+    
+    private int readByte() throws IOException {
+        ensureInput();
+        if (inputBuffer.remaining() == 0) {
+            return -1;
+        }
+        return inputBuffer.get() & 0xFF;
+    }
+    
+    private void skipWhitespace() throws IOException {
+        int b;
+        while ((b = readByte()) != -1 && (b <= 32)) {
+            // Skip whitespace (space, tab, newline, etc.)
+        }
+        if (b != -1) {
+            // Put back the non-whitespace byte
+            inputBuffer.position(inputBuffer.position() - 1);
+        }
+    }
+
+    // Optimized string tokenization to reduce overhead (legacy mode only)
     private void ensureTokenizer() {
+        if (useNIO) {
+            throw new UnsupportedOperationException("ensureTokenizer should not be called in NIO mode");
+        }
         while (st == null || !st.hasMoreElements()) {
             try {
                 String line = nextLine();
@@ -139,60 +217,166 @@ public class FastIO implements AutoCloseable {
         }
     }
 
-    // Basic input methods
+    // Basic input methods - support both NIO and legacy modes
     public String next() {
-        ensureTokenizer();
-        return st.nextToken();
+        if (useNIO) {
+            try {
+                skipWhitespace();
+                StringBuilder sb = new StringBuilder();
+                int b;
+                while ((b = readByte()) != -1 && b > 32) {
+                    sb.append((char) b);
+                }
+                if (sb.length() == 0) {
+                    throw new NoSuchElementException("No more input available");
+                }
+                return sb.toString();
+            } catch (IOException e) {
+                throw new UncheckedIOException("Error reading next token", e);
+            }
+        } else {
+            ensureTokenizer();
+            return st.nextToken();
+        }
     }
 
     public String nextLine() {
         if (closed.get()) {
             throw new IllegalStateException("FastIO is closed");
         }
-
-        try {
-            String result;
-            if (!asyncEnabled) {
-                result = br.readLine();
-            } else {
-                synchronized (lock) {
-                    if (nextLineFuture == null) {
-                        result = br.readLine();
-                    } else {
-                        try {
-                            result = nextLineFuture.get(1, TimeUnit.SECONDS);
-                        } catch (TimeoutException e) {
-                            // Fallback to direct read if async times out
-                            result = br.readLine();
-                        }
-                        safePrefetchNextLine();
+        
+        if (useNIO) {
+            try {
+                StringBuilder sb = new StringBuilder();
+                int b;
+                while ((b = readByte()) != -1) {
+                    if (b == '\n') {
+                        break;
+                    } else if (b != '\r') {
+                        sb.append((char) b);
                     }
                 }
+                return sb.toString();
+            } catch (IOException e) {
+                throw new UncheckedIOException("Error reading next line", e);
             }
-            return result;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new UncheckedIOException("Read operation interrupted", new IOException(e));
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof UncheckedIOException) {
-                throw (UncheckedIOException) cause;
+        } else {
+            try {
+                String result;
+                if (!asyncEnabled) {
+                    result = br.readLine();
+                } else {
+                    synchronized (lock) {
+                        if (nextLineFuture == null) {
+                            result = br.readLine();
+                        } else {
+                            try {
+                                result = nextLineFuture.get(1, TimeUnit.SECONDS);
+                            } catch (TimeoutException e) {
+                                // Fallback to direct read if async times out
+                                result = br.readLine();
+                            }
+                            safePrefetchNextLine();
+                        }
+                    }
+                }
+                return result;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new UncheckedIOException("Read operation interrupted", new IOException(e));
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof UncheckedIOException) {
+                    throw (UncheckedIOException) cause;
+                }
+                throw new UncheckedIOException("Async read failed", new IOException(cause));
+            } catch (IOException e) {
+                throw new UncheckedIOException("IO error during read", e);
             }
-            throw new UncheckedIOException("Async read failed", new IOException(cause));
-        } catch (IOException e) {
-            throw new UncheckedIOException("IO error during read", e);
         }
     }
 
-    // Manual parsing for better performance - avoids String allocation overhead
+    // Optimized parsing methods - use NIO byte-level parsing when available
     public int nextInt() {
-        String token = next();
-        return parseIntFast(token);
+        if (useNIO) {
+            try {
+                skipWhitespace();
+                int result = 0;
+                boolean negative = false;
+                int b = readByte();
+                
+                if (b == -1) {
+                    throw new NoSuchElementException("No more input available");
+                }
+                
+                if (b == '-') {
+                    negative = true;
+                    b = readByte();
+                }
+                
+                if (b < '0' || b > '9') {
+                    throw new NumberFormatException("Invalid integer format");
+                }
+                
+                do {
+                    result = result * 10 + (b - '0');
+                    b = readByte();
+                } while (b >= '0' && b <= '9');
+                
+                // Put back the non-digit byte
+                if (b != -1) {
+                    inputBuffer.position(inputBuffer.position() - 1);
+                }
+                
+                return negative ? -result : result;
+            } catch (IOException e) {
+                throw new UncheckedIOException("Error reading integer", e);
+            }
+        } else {
+            String token = next();
+            return parseIntFast(token);
+        }
     }
 
     public long nextLong() {
-        String token = next();
-        return parseLongFast(token);
+        if (useNIO) {
+            try {
+                skipWhitespace();
+                long result = 0;
+                boolean negative = false;
+                int b = readByte();
+                
+                if (b == -1) {
+                    throw new NoSuchElementException("No more input available");
+                }
+                
+                if (b == '-') {
+                    negative = true;
+                    b = readByte();
+                }
+                
+                if (b < '0' || b > '9') {
+                    throw new NumberFormatException("Invalid long format");
+                }
+                
+                do {
+                    result = result * 10 + (b - '0');
+                    b = readByte();
+                } while (b >= '0' && b <= '9');
+                
+                // Put back the non-digit byte
+                if (b != -1) {
+                    inputBuffer.position(inputBuffer.position() - 1);
+                }
+                
+                return negative ? -result : result;
+            } catch (IOException e) {
+                throw new UncheckedIOException("Error reading long", e);
+            }
+        } else {
+            String token = next();
+            return parseLongFast(token);
+        }
     }
 
     // Fast integer parsing - avoids Integer.parseInt overhead
@@ -681,28 +865,91 @@ public class FastIO implements AutoCloseable {
         return x > 0 && (x & (x - 1)) == 0;
     }
 
-    // Output methods
+    // NIO output helper methods
+    private void ensureOutputSpace(int n) throws IOException {
+        if (outputBuffer.remaining() < n) {
+            flush();
+        }
+    }
+    
+    private void writeByte(byte b) throws IOException {
+        ensureOutputSpace(1);
+        outputBuffer.put(b);
+    }
+    
+    private void writeBytes(byte[] bytes) throws IOException {
+        int offset = 0;
+        while (offset < bytes.length) {
+            int available = outputBuffer.remaining();
+            if (available == 0) {
+                flush();
+                available = outputBuffer.remaining();
+            }
+            int toCopy = Math.min(available, bytes.length - offset);
+            outputBuffer.put(bytes, offset, toCopy);
+            offset += toCopy;
+        }
+    }
+    
+    private void writeString(String s) throws IOException {
+        writeBytes(s.getBytes());
+    }
+
+    // Output methods - support both NIO and legacy modes
     public void print(Object obj) {
         if (!closed.get()) {
-            pw.print(obj);
+            if (useNIO) {
+                try {
+                    writeString(String.valueOf(obj));
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Error writing output", e);
+                }
+            } else {
+                pw.print(obj);
+            }
         }
     }
 
     public void println(Object obj) {
         if (!closed.get()) {
-            pw.println(obj);
+            if (useNIO) {
+                try {
+                    writeString(String.valueOf(obj));
+                    writeByte((byte) '\n');
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Error writing output", e);
+                }
+            } else {
+                pw.println(obj);
+            }
         }
     }
 
     public void println() {
         if (!closed.get()) {
-            pw.println();
+            if (useNIO) {
+                try {
+                    writeByte((byte) '\n');
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Error writing output", e);
+                }
+            } else {
+                pw.println();
+            }
         }
     }
 
     public void printf(String format, Object... args) {
         if (!closed.get()) {
-            pw.printf(format, args);
+            if (useNIO) {
+                try {
+                    writeString(String.format(format, args));
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Error writing output", e);
+                }
+            } else {
+                pw.printf(format, args);
+            }
         }
     }
 
@@ -779,7 +1026,19 @@ public class FastIO implements AutoCloseable {
 
     public void flush() {
         if (!closed.get()) {
-            pw.flush();
+            if (useNIO) {
+                try {
+                    outputBuffer.flip();
+                    while (outputBuffer.hasRemaining()) {
+                        outputChannel.write(outputBuffer);
+                    }
+                    outputBuffer.clear();
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Error flushing output", e);
+                }
+            } else {
+                pw.flush();
+            }
         }
     }
 
@@ -788,44 +1047,53 @@ public class FastIO implements AutoCloseable {
         if (closed.get())
             return false;
 
-        try {
-            synchronized (lock) {
-                // Check if we have a tokenizer with more tokens
-                if (st != null && st.hasMoreTokens()) {
-                    return true;
-                }
-
-                // Check if BufferedReader has more data
-                if (br.ready()) {
-                    return true;
-                }
-
-                // Check if async future has data
-                if (nextLineFuture != null && !nextLineFuture.isDone()) {
-                    return true;
-                }
-
-                // Try to peek ahead by attempting to read a line
-                try {
-                    br.mark(1024); // Mark current position
-                    String peekLine = br.readLine();
-                    if (peekLine != null) {
-                        br.reset(); // Reset to marked position
-                        return true;
-                    }
-                } catch (IOException e) {
-                    // If mark/reset fails, fall back to basic check
-                    try {
-                        br.reset(); // Try to reset anyway
-                    } catch (IOException ignored) {
-                    }
-                }
-
+        if (useNIO) {
+            try {
+                ensureInput();
+                return inputBuffer.remaining() > 0 || !inputEOF;
+            } catch (IOException e) {
                 return false;
             }
-        } catch (IOException e) {
-            System.out.println(e);
-            return false;
+        } else {
+            try {
+                synchronized (lock) {
+                    // Check if we have a tokenizer with more tokens
+                    if (st != null && st.hasMoreTokens()) {
+                        return true;
+                    }
+
+                    // Check if BufferedReader has more data
+                    if (br.ready()) {
+                        return true;
+                    }
+
+                    // Check if async future has data
+                    if (nextLineFuture != null && !nextLineFuture.isDone()) {
+                        return true;
+                    }
+
+                    // Try to peek ahead by attempting to read a line
+                    try {
+                        br.mark(1024); // Mark current position
+                        String peekLine = br.readLine();
+                        if (peekLine != null) {
+                            br.reset(); // Reset to marked position
+                            return true;
+                        }
+                    } catch (IOException e) {
+                        // If mark/reset fails, fall back to basic check
+                        try {
+                            br.reset(); // Try to reset anyway
+                        } catch (IOException ignored) {
+                        }
+                    }
+
+                    return false;
+                }
+            } catch (IOException e) {
+                System.out.println(e);
+                return false;
+            }
         }
     }
 
@@ -888,12 +1156,29 @@ public class FastIO implements AutoCloseable {
                 }
 
                 try {
-                    br.close();
-                } catch (IOException e) {
-                    System.err.println("Error closing BufferedReader: " + e.getMessage());
+                    if (useNIO) {
+                        flush(); // Ensure all output is written
+                        try {
+                            inputChannel.close();
+                        } catch (IOException e) {
+                            System.err.println("Error closing input channel: " + e.getMessage());
+                        }
+                        try {
+                            outputChannel.close();
+                        } catch (IOException e) {
+                            System.err.println("Error closing output channel: " + e.getMessage());
+                        }
+                    } else {
+                        try {
+                            br.close();
+                        } catch (IOException e) {
+                            System.err.println("Error closing BufferedReader: " + e.getMessage());
+                        }
+                        pw.close();
+                    }
+                } catch (Exception e) {
+                    System.err.println("Error during FastIO cleanup: " + e.getMessage());
                 }
-
-                pw.close();
 
             } catch (Exception e) {
                 System.err.println("Error during FastIO cleanup: " + e.getMessage());
