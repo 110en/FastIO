@@ -963,10 +963,10 @@ public class FastIO implements AutoCloseable {
             return;
         for (int i = 0; i < arr.length; i++) {
             if (i > 0)
-                pw.print(delimiter);
-            pw.print(arr[i]);
+                print(delimiter);
+            print(arr[i]);
         }
-        pw.println();
+        println();
     }
 
     public void printArray(long[] arr) {
@@ -978,10 +978,10 @@ public class FastIO implements AutoCloseable {
             return;
         for (int i = 0; i < arr.length; i++) {
             if (i > 0)
-                pw.print(delimiter);
-            pw.print(arr[i]);
+                print(delimiter);
+            print(arr[i]);
         }
-        pw.println();
+        println();
     }
 
     public void print2DArray(int[][] arr) {
@@ -1004,7 +1004,7 @@ public class FastIO implements AutoCloseable {
         if (closed.get() || arr == null)
             return;
         for (char[] row : arr) {
-            pw.println(new String(row));
+            println(new String(row));
         }
     }
 
@@ -1018,10 +1018,10 @@ public class FastIO implements AutoCloseable {
             return;
         for (int i = 0; i < list.size(); i++) {
             if (i > 0)
-                pw.print(delimiter);
-            pw.print(list.get(i));
+                print(delimiter);
+            print(list.get(i));
         }
-        pw.println();
+        println();
     }
 
     public void flush() {
@@ -1050,7 +1050,31 @@ public class FastIO implements AutoCloseable {
         if (useNIO) {
             try {
                 ensureInput();
-                return inputBuffer.remaining() > 0 || !inputEOF;
+                if (inputEOF && inputBuffer.remaining() == 0) {
+                    return false;
+                }
+                // Look for non-whitespace characters
+                int currentPos = inputBuffer.position();
+                boolean foundNonWhitespace = false;
+                
+                while (inputBuffer.remaining() > 0 || !inputEOF) {
+                    if (inputBuffer.remaining() == 0) {
+                        fillInputBuffer();
+                        if (inputEOF && inputBuffer.remaining() == 0) {
+                            break;
+                        }
+                    }
+                    
+                    int b = inputBuffer.get() & 0xFF;
+                    if (b > 32) { // Found non-whitespace
+                        foundNonWhitespace = true;
+                        break;
+                    }
+                }
+                
+                // Reset position to where we started
+                inputBuffer.position(currentPos);
+                return foundNonWhitespace;
             } catch (IOException e) {
                 return false;
             }
@@ -1100,14 +1124,14 @@ public class FastIO implements AutoCloseable {
     // Debug methods for competitive programming
     public void debug(Object... objects) {
         if (!closed.get()) {
-            pw.print("DEBUG: ");
+            print("DEBUG: ");
             for (int i = 0; i < objects.length; i++) {
                 if (i > 0)
-                    pw.print(", ");
-                pw.print(objects[i]);
+                    print(", ");
+                print(objects[i]);
             }
-            pw.println();
-            pw.flush();
+            println();
+            flush();
         }
     }
 
@@ -1121,9 +1145,9 @@ public class FastIO implements AutoCloseable {
 
     public void debug2DArray(int[][] arr) {
         if (!closed.get()) {
-            pw.println("DEBUG 2D Array:");
+            println("DEBUG 2D Array:");
             print2DArray(arr);
-            pw.flush();
+            flush();
         }
     }
 
